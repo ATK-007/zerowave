@@ -44,17 +44,17 @@ ZeroWave correlates these adjacent signals so that a single noisy event never es
 ```mermaid
 flowchart TD
     subgraph Ingestion["Edge Telemetry Ingestion"]
-        A[POST /api/v1/telemetry] --> B[(TelemetryEvent)]
+        A["POST /api/v1/telemetry"] --> B[(TelemetryEvent)]
     end
 
     subgraph Scoring["Multi-Signal Scoring Engine"]
-        B --> C[Signal 1: Edge/API Probing]
-        B --> D[Signal 2: Approval/Recon Bypass]
+        B --> C["Signal 1: Edge/API Probing"]
+        B --> D["Signal 2: Approval/Recon Bypass"]
         B --> E[Signal 3: ₹1 Mule Bursts]
-        B --> F[Signal 4: Vendor/ASN/Bot Cluster]
+        B --> F["Signal 4: Vendor/ASN/Bot Cluster"]
         B --> G[Signal 5: Off-Hours Privilege Drift]
         C & D & E & F & G --> H[confidence_score 0.0-1.0]
-        H --> I[Tier: GREEN/YELLOW/ORANGE/RED]
+        H --> I["Tier: GREEN/YELLOW/ORANGE/RED"]
     end
 
     subgraph Guardrails["Safety Guardrails"]
@@ -62,25 +62,25 @@ flowchart TD
         J -->|Yes| K[Log-only, no enforcement]
         J -->|No| L[Allowlist check]
         L -->|Allowlisted| M[Protected - skip]
-        L -->|Not allowlisted| N[Circuit breaker: MAX_BLOCK_PCT / MAX_FREEZE_ACCOUNTS]
+        L -->|Not allowlisted| N["Circuit breaker: MAX_BLOCK_PCT / MAX_FREEZE_ACCOUNTS"]
         N -->|Trip| O[Halt automation]
         N -->|OK| P[Snapshot pre-state + TTL lease]
     end
 
     subgraph SOAR["SOAR Containment Playbooks"]
-        P --> Q[Tier GREEN/YELLOW: low-risk auto]
-        P --> R[Tier ORANGE/RED: high-risk staged]
-        Q --> Q1[rate_limit_ip / increase_logging - auto-execute]
-        R --> R1[freeze_account / revoke_admin_role - PENDING_APPROVAL]
-        R1 --> S[POST /api/v1/approvals/{id}/decision]
+        P --> Q["Tier GREEN/YELLOW: low-risk auto"]
+        P --> R["Tier ORANGE/RED: high-risk staged"]
+        Q --> Q1["rate_limit_ip / increase_logging - auto-execute"]
+        R --> R1["freeze_account / revoke_admin_role - PENDING_APPROVAL"]
+        R1 --> S["POST /api/v1/approvals/{id}/decision"]
         S -->|approve| T[Execute + lease]
         S -->|reject| U[Discard]
     end
 
     subgraph Recovery["Recovery & Observability"]
-        T --> V[POST /api/v1/rollback/{snapshot_id}]
-        W[POST /api/v1/maintenance/expire-ttl] --> X[Expire leases past TTL]
-        Y[GET /api/v1/status] --> Z[Circuit-breaker state]
+        T --> V["POST /api/v1/rollback/{snapshot_id}"]
+        W["POST /api/v1/maintenance/expire-ttl"] --> X[Expire leases past TTL]
+        Y["GET /api/v1/status"] --> Z[Circuit-breaker state]
     end
 
     style Ingestion fill:#e1f5fe,stroke:#01579b
