@@ -646,6 +646,24 @@ class SQLiteStorage(AbstractStorage):
             finally:
                 conn.close()
 
+    def list_audit(self, tenant_id: str = "default", limit: int = 1000) -> List[dict]:
+        with _lock:
+            conn = _connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT * FROM audit_logs
+                    WHERE tenant_id = ?
+                    ORDER BY datetime(created_at) DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (tenant_id, limit),
+                )
+                return [dict(r) for r in cur.fetchall()]
+            finally:
+                conn.close()
+
     # ------------------------------------------------------------------ #
     # API keys
     # ------------------------------------------------------------------ #

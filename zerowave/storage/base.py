@@ -141,6 +141,10 @@ class AbstractStorage(ABC):
     def get_last_audit_entry(self, tenant_id: str = "default") -> Optional[dict]:
         """Return the most recent audit entry for hash-chaining."""
 
+    @abstractmethod
+    def list_audit(self, tenant_id: str = "default", limit: int = 1000) -> List[dict]:
+        """Return audit entries for a tenant, newest first."""
+
     # ------------------------------------------------------------------ #
     # API keys
     # ------------------------------------------------------------------ #

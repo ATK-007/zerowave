@@ -665,6 +665,25 @@ class PostgreSQLStorage(AbstractStorage):
             finally:
                 conn.close()
 
+    def list_audit(self, tenant_id: str = "default", limit: int = 1000) -> List[dict]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT * FROM audit_logs
+                    WHERE tenant_id = %s
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT %s
+                    """,
+                    (tenant_id, limit),
+                )
+                columns = [desc[0] for desc in cur.description]
+                return [dict(zip(columns, row)) for row in cur.fetchall()]
+            finally:
+                conn.close()
+
     # ------------------------------------------------------------------ #
     # API keys
     # ------------------------------------------------------------------ #

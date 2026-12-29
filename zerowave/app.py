@@ -371,29 +371,48 @@ async def audit_verify(user = Depends(require_viewer)):
     """Verify the integrity of the hash-chained audit log for the current tenant."""
     storage = get_storage()
     tenant_id = user["tenant_id"]
-    last = storage.get_last_audit_entry(tenant_id=tenant_id)
-    if not last:
+    entries = storage.list_audit(tenant_id=tenant_id, limit=10000)
+    if not entries:
         return {"verified": True, "entries": 0, "message": "No audit entries"}
 
-    # Recompute the tail entry's hash to confirm the chain is internally consistent.
-    # _compute_entry_hash is a static helper on the storage adapter.
+    # Walk the chain from oldest to newest, verifying each link.
+    entries_sorted = sorted(
+        entries, key=lambda e: (e["created_at"], e["id"])
+    )
     import json
 
-    details_raw = last.get("details")
-    details = json.loads(details_raw) if isinstance(details_raw, str) else (details_raw or {})
-    expected = storage._compute_entry_hash(
-        last.get("prev_hash", ""),
-        last["action"],
-        last.get("actor"),
-        last.get("target"),
-        details,
-        tenant_id,
-        last["created_at"],
-    )
-    ok = expected == last.get("entry_hash", "")
+    prev_entry_hash = ""
+    for entry in entries_sorted:
+        details_raw = entry.get("details")
+        details = json.loads(details_raw) if isinstance(details_raw, str) else (details_raw or {})
+        expected = storage._compute_entry_hash(
+            entry.get("prev_hash", ""),
+            entry["action"],
+            entry.get("actor"),
+            entry.get("target"),
+            details,
+            tenant_id,
+            entry["created_at"],
+        )
+        if expected != entry.get("entry_hash", ""):
+            return {
+                "verified": False,
+                "entries": len(entries_sorted),
+                "message": f"Hash mismatch at entry {entry.get('entry_hash')}",
+                "failed_entry": entry.get("entry_hash"),
+            }
+        if entry.get("prev_hash", "") != prev_entry_hash:
+            return {
+                "verified": False,
+                "entries": len(entries_sorted),
+                "message": f"Chain break at entry {entry.get('entry_hash')}",
+                "failed_entry": entry.get("entry_hash"),
+            }
+        prev_entry_hash = entry.get("entry_hash", "")
+
     return {
-        "verified": ok,
-        "entries": 1,
-        "message": "Tail entry hash verified" if ok else "Hash mismatch",
-        "last_entry_hash": last.get("entry_hash"),
+        "verified": True,
+        "entries": len(entries_sorted),
+        "message": "Hash chain intact",
+        "last_entry_hash": entries_sorted[-1].get("entry_hash"),
     }
