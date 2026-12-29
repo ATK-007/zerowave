@@ -17,12 +17,14 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
+
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
 import hashlib
 
-from fastapi import Depends, FastAPI, HTTPException, Path
+from fastapi import Depends, FastAPI, HTTPException, Path, WebSocket, WebSocketDisconnect
 
 from zerowave.auth import (
     create_access_token,
@@ -69,12 +71,15 @@ from zerowave.scoring import compute_risk
 from zerowave.soar import build_playbook_actions, decide_and_execute
 from zerowave.explainer import explain
 from zerowave.storage import get_storage
+from zerowave.ws import manager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_schema()
+    manager.start_redis_listener()
     yield
+    manager.stop_redis_listener()
 
 
 app = FastAPI(
@@ -163,6 +168,20 @@ async def ingest_telemetry(
                 "shadow_mode": settings.SHADOW_MODE,
                 "enforced": any(a.status == SOARStatus.EXECUTED for a in actions),
             }
+        )
+
+        # Broadcast live alarm to WebSocket clients (SOC dashboard, etc.).
+        alarm_out = dict(alarms[-1])
+        alarm_out["signals"] = [s.model_dump() for s in alarm_out["signals"]]
+        alarm_out["tier"] = alarm_out["tier"].value if hasattr(alarm_out["tier"], "value") else str(alarm_out["tier"])
+        asyncio.create_task(
+            manager.broadcast(
+                {
+                    "type": "alarm",
+                    "tier": alarm_out["tier"],
+                    "data": alarm_out,
+                }
+            )
         )
 
         _audit(
@@ -416,3 +435,21 @@ async def audit_verify(user = Depends(require_viewer)):
         "message": "Hash chain intact",
         "last_entry_hash": entries_sorted[-1].get("entry_hash"),
     }
+
+
+# --------------------------------------------------------------------------- #
+# WebSocket alarm stream
+# --------------------------------------------------------------------------- #
+@app.websocket("/ws/alarms")
+async def websocket_alarms(
+    websocket: WebSocket,
+    user = Depends(get_current_user),
+):
+    """Stream live alarms, circuit-breaker trips, and approval updates."""
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Keep the connection open; clients can send ping/keepalive.
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        await manager.disconnect(websocket)
