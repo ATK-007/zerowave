@@ -115,21 +115,17 @@ def _audit(action: str, actor: Optional[str], target: Optional[str], details: di
         pass
 
 
-# --------------------------------------------------------------------------- #
-# Endpoints
-# --------------------------------------------------------------------------- #
-@app.post("/api/v1/telemetry", response_model=TelemetryResponse)
-async def ingest_telemetry(
-    request: TelemetryRequest,
-    user = Depends(require_analyst),
+async def _process_events(
+    events: List[TelemetryEvent],
+    user: dict,
 ) -> TelemetryResponse:
-    """Ingest telemetry, score it, run guardrails + SOAR playbooks."""
+    """Shared processing: score, guardrails, SOAR, explain, audit, broadcast."""
     settings = get_settings()
     storage = get_storage()
     tenant_id = user["tenant_id"]
     alarms: List = []
 
-    for event in request.events:
+    for event in events:
         recent = get_recent_telemetry(
             source_ip=event.source_ip, window_seconds=3600, limit=200, tenant_id=tenant_id
         )
@@ -170,20 +166,6 @@ async def ingest_telemetry(
             }
         )
 
-        # Broadcast live alarm to WebSocket clients (SOC dashboard, etc.).
-        alarm_out = dict(alarms[-1])
-        alarm_out["signals"] = [s.model_dump() for s in alarm_out["signals"]]
-        alarm_out["tier"] = alarm_out["tier"].value if hasattr(alarm_out["tier"], "value") else str(alarm_out["tier"])
-        asyncio.create_task(
-            manager.broadcast(
-                {
-                    "type": "alarm",
-                    "tier": alarm_out["tier"],
-                    "data": alarm_out,
-                }
-            )
-        )
-
         _audit(
             "telemetry.ingest",
             actor=user.get("key_id") or "system",
@@ -196,7 +178,62 @@ async def ingest_telemetry(
             tenant_id=tenant_id,
         )
 
-    return TelemetryResponse(processed=len(request.events), alarms=alarms)
+        # Broadcast live alarm to WebSocket clients (SOC dashboard, etc.).
+        alarm_out = dict(alarms[-1])
+        alarm_out["signals"] = [s.model_dump() for s in alarm_out["signals"]]
+        alarm_out["tier"] = (
+            alarm_out["tier"].value if hasattr(alarm_out["tier"], "value") else str(alarm_out["tier"])
+        )
+        asyncio.create_task(
+            manager.broadcast(
+                {
+                    "type": "alarm",
+                    "tier": alarm_out["tier"],
+                    "data": alarm_out,
+                }
+            )
+        )
+
+    return TelemetryResponse(processed=len(events), alarms=alarms)
+
+
+# --------------------------------------------------------------------------- #
+# Endpoints
+# --------------------------------------------------------------------------- #
+@app.post("/api/v1/telemetry", response_model=TelemetryResponse)
+async def ingest_telemetry(
+    request: TelemetryRequest,
+    user = Depends(require_analyst),
+) -> TelemetryResponse:
+    """Ingest telemetry, score it, run guardrails + SOAR playbooks."""
+    return await _process_events(request.events, user)
+
+
+# --------------------------------------------------------------------------- #
+# Ingestors (nginx / generic webhook -> TelemetryEvent)
+# --------------------------------------------------------------------------- #
+@app.post("/api/v1/ingest/nginx")
+async def ingest_nginx_endpoint(
+    lines: list[str],
+    user = Depends(require_analyst),
+):
+    """Parse nginx access log lines and process them as telemetry events."""
+    from zerowave.integrations.ingestors import ingest_nginx
+
+    events = ingest_nginx(lines)
+    return await _process_events(events, user)
+
+
+@app.post("/api/v1/ingest/generic-webhook")
+async def ingest_generic_webhook_endpoint(
+    payload: dict,
+    user = Depends(require_analyst),
+):
+    """Normalize an arbitrary JSON webhook payload into a telemetry event."""
+    from zerowave.integrations.ingestors import ingest_generic_webhook
+
+    event = ingest_generic_webhook(payload)
+    return await _process_events([event], user)
 
 
 @app.get("/api/v1/status", response_model=StatusResponse)
