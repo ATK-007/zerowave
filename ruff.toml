@@ -1,0 +1,34 @@
+[lint]
+# Focus on real bugs and unused code; ignore stylistic noise.
+select = ["F", "E4", "E7", "E9", "B", "S"]
+ignore = [
+    # Unused imports are OK in __init__ files and transitional code.
+    "F401",
+    # Blind except used deliberately for resilience (guardrails, ws).
+    "BLE001",
+    # try-except-pass used deliberately for best-effort audit/broadcast.
+    "S110",
+    # Tests use assert and temp files by design.
+    "S101", "S108",
+    # Depends() in parameter defaults is standard FastAPI.
+    "B008",
+]
+exclude = [
+    "tests",
+    ".venv",
+    ".git",
+    "build",
+    "dist",
+    "*.egg-info",
+]
+
+[lint.per-file-ignores]
+"scripts/simulate_wave.py" = ["B904", "F841", "S101", "S108"]
+"tests/test_zerowave.py" = ["S101", "S108"]
+
+[lint.isort]
+known-first-party = ["zerowave"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
