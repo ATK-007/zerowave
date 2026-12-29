@@ -278,7 +278,7 @@ class PostgreSQLStorage(AbstractStorage):
                         (tenant_id, f"-{window_seconds}", limit),
                     )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [dict(zip(columns, row, strict=False)) for row in cur.fetchall()]
             finally:
                 conn.close()
 
@@ -352,7 +352,7 @@ class PostgreSQLStorage(AbstractStorage):
                     (tenant_id,),
                 )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [dict(zip(columns, row, strict=False)) for row in cur.fetchall()]
             finally:
                 conn.close()
 
@@ -465,7 +465,7 @@ class PostgreSQLStorage(AbstractStorage):
                     (tenant_id,),
                 )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [dict(zip(columns, row, strict=False)) for row in cur.fetchall()]
             finally:
                 conn.close()
 
@@ -557,7 +557,7 @@ class PostgreSQLStorage(AbstractStorage):
                 if row is None:
                     return None
                 columns = [desc[0] for desc in cur.description]
-                return dict(zip(columns, row))
+                return dict(zip(columns, row, strict=False))
             finally:
                 conn.close()
 
@@ -661,7 +661,7 @@ class PostgreSQLStorage(AbstractStorage):
                 if row is None:
                     return None
                 columns = [desc[0] for desc in cur.description]
-                return dict(zip(columns, row))
+                return dict(zip(columns, row, strict=False))
             finally:
                 conn.close()
 
@@ -680,7 +680,7 @@ class PostgreSQLStorage(AbstractStorage):
                     (tenant_id, limit),
                 )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [dict(zip(columns, row, strict=False)) for row in cur.fetchall()]
             finally:
                 conn.close()
 
@@ -723,7 +723,7 @@ class PostgreSQLStorage(AbstractStorage):
                 if row is None:
                     return None
                 columns = [desc[0] for desc in cur.description]
-                return dict(zip(columns, row))
+                return dict(zip(columns, row, strict=False))
             finally:
                 conn.close()
 
@@ -741,7 +741,7 @@ class PostgreSQLStorage(AbstractStorage):
                     (tenant_id,),
                 )
                 columns = [desc[0] for desc in cur.description]
-                return [dict(zip(columns, row)) for row in cur.fetchall()]
+                return [dict(zip(columns, row, strict=False)) for row in cur.fetchall()]
             finally:
                 conn.close()
 

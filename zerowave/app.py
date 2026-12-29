@@ -23,6 +23,7 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -154,7 +155,6 @@ async def _process_events(
 ) -> TelemetryResponse:
     """Shared processing: score, guardrails, SOAR, explain, audit, broadcast."""
     settings = get_settings()
-    storage = get_storage()
     tenant_id = user["tenant_id"]
     alarms: List = []
 
@@ -307,7 +307,6 @@ async def decision_approval(
     user = Depends(require_analyst),
 ):
     """Approve or reject a staged high-risk SOAR action."""
-    storage = get_storage()
     tenant_id = user["tenant_id"]
     action = decide_and_execute(approval_id, req.decision, req.decided_by)
     if action is None:
@@ -336,7 +335,6 @@ async def rollback(
     user = Depends(require_analyst),
 ):
     """1-click rollback of actions tied to a snapshot."""
-    storage = get_storage()
     tenant_id = user["tenant_id"]
     ok, reverted, message = gr_rollback(snapshot_id)
 

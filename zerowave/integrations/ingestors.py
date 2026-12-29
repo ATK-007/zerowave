@@ -77,7 +77,7 @@ def ingest_generic_webhook(
         timestamp=datetime.fromisoformat(payload["timestamp"])
         if payload.get("timestamp")
         else datetime.now(timezone.utc),
-        source_ip=source_ip or payload.get("source_ip") or payload.get("client_ip") or "0.0.0.0",
+        source_ip=source_ip or payload.get("source_ip") or payload.get("client_ip") or "0.0.0.0",  # noqa: S104
         user_id=payload.get("user_id"),
         account_id=payload.get("account_id"),
         endpoint=payload.get("endpoint") or default_endpoint,

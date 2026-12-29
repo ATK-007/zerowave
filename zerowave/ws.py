@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, Dict, Set
+from typing import Any, Optional, Set
 
 from fastapi import WebSocket, WebSocketDisconnect
 from zerowave.storage import get_redis
@@ -44,7 +44,7 @@ class ConnectionManager:
     # ------------------------------------------------------------------ #
     # Broadcasting
     # ------------------------------------------------------------------ #
-    async def broadcast(self, message: Dict[str, Any]) -> None:
+    async def broadcast(self, message: dict[str, Any]) -> None:
         """Send a JSON message to all connected WebSocket clients."""
         payload = json.dumps(message, default=str)
         # Publish to Redis so other instances can fan out too.

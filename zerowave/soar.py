@@ -33,8 +33,6 @@ def build_playbook_actions(
     Returns the list of SOARAction objects (each carries status/snapshot_id).
     Callers are responsible for persisting approvals/leases via db layer.
     """
-    settings = get_settings()
-    shadow = settings.SHADOW_MODE
     actions: list[SOARAction] = []
 
     if tier == AlarmTier.GREEN:
