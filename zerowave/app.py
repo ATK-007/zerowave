@@ -13,18 +13,22 @@ Endpoints:
   GET   /api/v1/auth/api-keys            (admin)
   DELETE /api/v1/auth/api-keys/{key_id}  (admin)
   GET   /api/v1/audit/verify             (viewer)
+  POST  /api/v1/ingest/nginx               (analyst)
+  POST  /api/v1/ingest/generic-webhook     (analyst)
+  WS   /ws/alarms                          (viewer)
+  GET   /                                  SOC dashboard
+  GET   /metrics                           Prometheus metrics
 """
 
 from __future__ import annotations
 
 import asyncio
-
+import time
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
-import hashlib
-
-from fastapi import Depends, FastAPI, HTTPException, Path, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
 
 from zerowave.auth import (
     create_access_token,
@@ -72,6 +76,7 @@ from zerowave.soar import build_playbook_actions, decide_and_execute
 from zerowave.explainer import explain
 from zerowave.storage import get_storage
 from zerowave.ws import manager
+from zerowave import metrics
 
 
 @asynccontextmanager
@@ -88,6 +93,34 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# Serve static dashboard assets.
+app.mount("/static", StaticFiles(directory="zerowave/static"), name="static")
+
+
+# --------------------------------------------------------------------------- #
+# Dashboard & metrics
+# --------------------------------------------------------------------------- #
+@app.get("/")
+async def dashboard() -> Response:
+    """Serve the SOC console."""
+    with open("zerowave/static/index.html", "r") as f:
+        return Response(content=f.read(), media_type="text/html")
+
+
+@app.get("/metrics")
+async def prometheus_metrics() -> Response:
+    """Prometheus text exposition format."""
+    return Response(content=metrics.metrics_output(), media_type=metrics.metrics_content_type())
+
+
+@app.middleware("http")
+async def latency_middleware(request: Request, call_next):
+    start = time.time()
+    response = await call_next(request)
+    duration = time.time() - start
+    metrics.REQUEST_LATENCY_SECONDS.labels(method=request.method, endpoint=request.url.path).observe(duration)
+    return response
 
 
 # --------------------------------------------------------------------------- #
@@ -177,6 +210,11 @@ async def _process_events(
             },
             tenant_id=tenant_id,
         )
+
+        metrics.record_telemetry_event(risk.tier.value, tenant_id)
+
+        for a in actions:
+            metrics.record_soar_action(a.action_type.value, a.status.value)
 
         # Broadcast live alarm to WebSocket clients (SOC dashboard, etc.).
         alarm_out = dict(alarms[-1])

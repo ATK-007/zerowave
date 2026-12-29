@@ -1,0 +1,138 @@
+/* ZeroWave SOC Console — dark, fast, boring. */
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: #0b0e11;
+  color: #e8eaed;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  height: 100%;
+}
+a { color: #7ecfff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.shell { display: flex; flex-direction: column; height: 100vh; }
+
+/* Header bar */
+.bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px;
+  background: #141920;
+  border-bottom: 1px solid #2a3038;
+  flex-shrink: 0;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; letter-spacing: 0.4px; }
+.brand-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: #00d97a;
+  box-shadow: 0 0 8px #00d97a;
+}
+.soc { color: #8b949e; font-size: 12px; margin-left: 4px; font-weight: 500; }
+.status-row { display: flex; gap: 10px; flex-shrink: 0; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 12px; font-size: 11px; font-weight: 700;
+  background: #1c2430; border: 1px solid #2a3038; color: #8b949e;
+}
+.pill.tier-green { background: #004d2b; border-color: #00d97a; color: #00d97a; }
+.pill.tier-yellow { background: #5c4a00; border-color: #f2c94c; color: #f2c94c; }
+.pill.tier-orange { background: #7a3b00; border-color: #ffa940; color: #ffa940; }
+.pill.tier-red { background: #660000; border-color: #ff4d4f; color: #ff4d4f; }
+.pill.cb-closed { background: #004d2b; border-color: #00d97a; color: #00d97a; }
+.pill.cb-open { background: #660000; border-color: #ff4d4f; color: #ff4d4f; }
+.pill.shadow-off { background: #1c2430; border-color: #2a3038; color: #8b949e; }
+.pill.shadow-on { background: #5c4a00; border-color: #f2c94c; color: #f2c94c; }
+.pill.audit-ok { background: #004d2b; border-color: #00d97a; color: #00d97a; }
+.pill.audit-bad { background: #660000; border-color: #ff4d4f; color: #ff4d4f; }
+
+.actions { display: flex; align-items: center; gap: 10px; }
+.input-sm {
+  background: #141920; border: 1px solid #2a3038; color: #e8eaed;
+  border-radius: 6px; padding: 4px 8px; font-size: 12px; min-width: 110px;
+}
+.btn {
+  background: #2a3038; border: 1px solid #3e4a5a; color: #e8eaed;
+  border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+}
+.btn:hover { background: #3e4a5a; border-color: #586779; }
+.btn-sm { padding: 4px 10px; font-size: 11px; }
+.sim-btn { background: #1c2430; border-color: #2a3038; }
+.sim-btn:hover { background: #2a3038; border-color: #3e4a5a; }
+
+/* Simulator row */
+.sim-row {
+  padding: 8px 16px;
+  background: #141920;
+  border-bottom: 1px solid #2a3038;
+  display: flex; align-items: center; gap: 8px;
+  flex-shrink: 0;
+}
+.sim-status { font-size: 12px; color: #8b949e; margin-left: 10px; }
+
+/* Main grid */
+main { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; padding: 12px 16px; flex: 1; overflow: hidden; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+.card {
+  background: #141920;
+  border: 1px solid #2a3038;
+  border-radius: 8px;
+  display: flex; flex-direction: column;
+}
+.card-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #2a3038;
+  flex-shrink: 0;
+}
+.card-header h2 {
+  margin: 0; font-size: 14px; font-weight: 600; color: #e8eaed;
+}
+.count { font-size: 12px; font-weight: 700; color: #7ecfff; }
+
+.table-wrap { padding: 0; overflow-y: auto; }
+.empty { padding: 16px; color: #8b949e; font-size: 12px; text-align: center; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #1c2430; }
+th { color: #8b949e; font-weight: 600; font-size: 11px; text-transform: uppercase; }
+tr:hover { background: #1c2430; }
+
+.tier-cell { font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; text-transform: uppercase; }
+.tier-cell.GREEN { background: #004d2b; color: #00d97a; border: 1px solid #00d97a; }
+.tier-cell.YELLOW { background: #5c4a00; color: #f2c94c; border: 1px solid #f2c94c; }
+.tier-cell.ORANGE { background: #7a3b00; color: #ffa940; border: 1px solid #ffa940; }
+.tier-cell.RED { background: #660000; color: #ff4d4f; border: 1px solid #ff4d4f; }
+
+.btn-approve { background: #004d2b; border: 1px solid #00d97a; color: #00d97a; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; }
+.btn-approve:hover { background: #00d97a; color: #000; }
+.btn-reject { background: #4a0000; border: 1px solid #ff4d4f; color: #ff4d4f; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; }
+.btn-reject:hover { background: #ff4d4f; color: #000; }
+.btn-rollback { background: #2a3038; border: 1px solid #3e4a5a; color: #e8eaed; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; }
+.btn-rollback:hover { background: #3e4a5a; }
+
+/* KV grid */
+.kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 12px 14px; }
+.kv { display: flex; justify-content: space-between; }
+.k { color: #8b949e; font-size: 11px; }
+.v { font-size: 12px; font-weight: 600; color: #e8eaed; font-variant-numeric: tabular-nums; }
+
+/* Switch toggle */
+.switch { position: relative; display: inline-block; width: 34px; height: 20px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; cursor: pointer; inset: 0;
+  background: #3e4a5a; transition: .2s; border-radius: 20px;
+}
+.slider:before {
+  position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 3px;
+  background: #e8eaed; transition: .2s; border-radius: 50%;
+}
+input:checked + .slider { background: #00d97a; }
+input:checked + .slider:before { transform: translateX(14px); }
+.switch-label { font-size: 11px; color: #8b949e; margin-left: 6px; }
+
+.sim-status.sim-running { color: #ffa940; animation: pulse 1.5s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }

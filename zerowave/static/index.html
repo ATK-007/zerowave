@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZeroWave SOC Console</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="shell">
+  <!-- Header -->
+  <header class="bar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>ZeroWave</strong>
+      <span class="soc">SOC Console</span>
+    </div>
+    <div class="status-row">
+      <div class="pill" id="tierBadge">GREEN</div>
+      <div class="pill" id="cbBadge">CLOSED</div>
+      <div class="pill" id="shadowBadge">OFF</div>
+      <div class="pill" id="auditBadge">VERIFIED</div>
+    </div>
+    <div class="actions">
+      <select id="tenantSelect" class="input-sm">
+        <option value="default">default</option>
+      </select>
+      <button id="btnRefresh" class="btn btn-sm">Refresh</button>
+      <button id="btnExpireTTL" class="btn btn-sm">Expire TTL</button>
+      <label class="switch">
+        <input type="checkbox" id="shadowToggle">
+        <span class="slider"></span>
+      </label>
+      <span class="switch-label">Shadow</span>
+    </div>
+  </header>
+
+  <!-- Simulator buttons -->
+  <div class="sim-row">
+    <button class="btn sim-btn" data-sim="normal">Normal Traffic</button>
+    <button class="btn sim-btn" data-sim="tremor">Pre-Wave Tremor</button>
+    <button class="btn sim-btn" data-sim="attack">Full Attack Wave</button>
+    <span id="simStatus" class="sim-status"></span>
+  </div>
+
+  <main class="grid">
+    <!-- Left column: alarms feed -->
+    <section class="card">
+      <header class="card-header">
+        <h2>Recent Alarms</h2>
+        <div class="count" id="alarmCount">0</div>
+      </header>
+      <div class="table-wrap" id="alarmsFeed">
+        <div class="empty">No alarms yet.</div>
+      </div>
+    </section>
+
+    <!-- Right column: approvals + status -->
+    <section class="card">
+      <header class="card-header">
+        <h2>Pending Approvals</h2>
+        <div class="count" id="approvalCount">0</div>
+      </header>
+      <div class="table-wrap" id="approvalsFeed">
+        <div class="empty">None pending.</div>
+      </div>
+    </section>
+
+    <!-- Status card -->
+    <section class="card">
+      <header class="card-header"><h2>Service Status</h2></header>
+      <div class="kv-grid" id="statusView">
+        <div class="kv"><span class="k">shadow_mode</span><span class="v" id="kvShadow">-</span></div>
+        <div class="kv"><span class="k">max_freeze_accounts</span><span class="v" id="kvMaxFreeze">-</span></div>
+        <div class="kv"><span class="k">active_leases</span><span class="v" id="kvLeases">-</span></div>
+        <div class="kv"><span class="k">active_freezes</span><span class="v" id="kvFreezes">-</span></div>
+        <div class="kv"><span class="k">pending_approvals</span><span class="v" id="kvPending">-</span></div>
+        <div class="kv"><span class="k">allowlist_count</span><span class="v" id="kvAllowlist">-</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
