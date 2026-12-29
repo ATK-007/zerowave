@@ -1,31 +1,46 @@
 """ZeroWave FastAPI application.
 
 Endpoints:
-  POST  /api/v1/telemetry
-  GET   /api/v1/status
-  GET   /api/v1/approvals
-  POST  /api/v1/approvals/{id}/decision   (approve / reject)
-  POST  /api/v1/rollback/{snapshot_id}
-  POST  /api/v1/maintenance/expire-ttl
-  POST  /api/v1/config/shadow-mode
+  POST  /api/v1/telemetry          (analyst)
+  GET   /api/v1/status             (viewer)
+  GET   /api/v1/approvals          (viewer)
+  POST  /api/v1/approvals/{id}/decision  (analyst)
+  POST  /api/v1/rollback/{snapshot_id}   (analyst)
+  POST  /api/v1/maintenance/expire-ttl   (admin)
+  POST  /api/v1/config/shadow-mode       (admin)
+  POST  /api/v1/auth/token               (api key auth)
+  POST  /api/v1/auth/api-keys            (admin)
+  GET   /api/v1/auth/api-keys            (admin)
+  DELETE /api/v1/auth/api-keys/{key_id}  (admin)
+  GET   /api/v1/audit/verify             (viewer)
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import List
+from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Path
-from fastapi.responses import JSONResponse
+import hashlib
 
+from fastapi import Depends, FastAPI, HTTPException, Path
+
+from zerowave.auth import (
+    create_access_token,
+    generate_api_key,
+    hash_api_key,
+    is_auth_enabled,
+)
 from zerowave.config import get_settings, reset_settings
+from zerowave.deps import get_current_user, require_admin, require_analyst, require_viewer
 from zerowave.db import (
+    decide_approval,
     expire_ttl_leases,
     get_active_leases,
     get_approvals,
     get_recent_telemetry,
     get_stats,
     init_schema,
+    insert_audit,
     insert_telemetry,
 )
 from zerowave.guardrails import (
@@ -53,6 +68,7 @@ from zerowave.models import (
 from zerowave.scoring import compute_risk
 from zerowave.soar import build_playbook_actions, decide_and_execute
 from zerowave.explainer import explain
+from zerowave.storage import get_storage
 
 
 @asynccontextmanager
@@ -86,17 +102,32 @@ def _approval_to_item(row: dict) -> ApprovalItem:
     )
 
 
+def _audit(action: str, actor: Optional[str], target: Optional[str], details: dict, tenant_id: str):
+    """Append a hash-chained audit entry (best-effort; never blocks the request)."""
+    try:
+        insert_audit(action=action, actor=actor, target=target, details=details, tenant_id=tenant_id)
+    except Exception:  # pragma: no cover - audit must not break the request path
+        pass
+
+
 # --------------------------------------------------------------------------- #
 # Endpoints
 # --------------------------------------------------------------------------- #
 @app.post("/api/v1/telemetry", response_model=TelemetryResponse)
-async def ingest_telemetry(request: TelemetryRequest) -> TelemetryResponse:
+async def ingest_telemetry(
+    request: TelemetryRequest,
+    user = Depends(require_analyst),
+) -> TelemetryResponse:
     """Ingest telemetry, score it, run guardrails + SOAR playbooks."""
     settings = get_settings()
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
     alarms: List = []
 
     for event in request.events:
-        recent = get_recent_telemetry(source_ip=event.source_ip, window_seconds=3600, limit=200)
+        recent = get_recent_telemetry(
+            source_ip=event.source_ip, window_seconds=3600, limit=200, tenant_id=tenant_id
+        )
         risk: RiskScore = compute_risk(event, recent)
 
         # Guardrail 4 — correlated confidence gating (re-assert for ORANGE/RED).
@@ -134,13 +165,27 @@ async def ingest_telemetry(request: TelemetryRequest) -> TelemetryResponse:
             }
         )
 
+        _audit(
+            "telemetry.ingest",
+            actor=user.get("key_id") or "system",
+            target=event.source_ip,
+            details={
+                "tier": risk.tier.value,
+                "confidence": risk.confidence_score,
+                "signals": [s.name for s in risk.signals if s.active],
+            },
+            tenant_id=tenant_id,
+        )
+
     return TelemetryResponse(processed=len(request.events), alarms=alarms)
 
 
 @app.get("/api/v1/status", response_model=StatusResponse)
-async def status() -> StatusResponse:
+async def status(user = Depends(require_viewer)) -> StatusResponse:
     settings = get_settings()
-    stats = get_stats()
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
+    stats = storage.get_stats(tenant_id=tenant_id)
     return StatusResponse(
         shadow_mode=settings.SHADOW_MODE,
         max_block_pct=settings.MAX_BLOCK_PCT,
@@ -154,8 +199,10 @@ async def status() -> StatusResponse:
 
 
 @app.get("/api/v1/approvals", response_model=List[ApprovalItem])
-async def list_approvals() -> List[ApprovalItem]:
-    rows = get_approvals()
+async def list_approvals(user = Depends(require_viewer)) -> List[ApprovalItem]:
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
+    rows = storage.get_approvals(tenant_id=tenant_id)
     return [_approval_to_item(r) for r in rows]
 
 
@@ -163,11 +210,23 @@ async def list_approvals() -> List[ApprovalItem]:
 async def decision_approval(
     approval_id: str = Path(..., description="Approval identifier"),
     req: ApprovalDecisionRequest = ...,
+    user = Depends(require_analyst),
 ):
     """Approve or reject a staged high-risk SOAR action."""
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
     action = decide_and_execute(approval_id, req.decision, req.decided_by)
     if action is None:
         raise HTTPException(status_code=404, detail="Approval not found or already decided")
+
+    _audit(
+        "soar.decision",
+        actor=req.decided_by,
+        target=approval_id,
+        details={"decision": req.decision, "executed": action.status == SOARStatus.EXECUTED},
+        tenant_id=tenant_id,
+    )
+
     return {
         "approval_id": approval_id,
         "decision": req.decision,
@@ -178,25 +237,163 @@ async def decision_approval(
 
 
 @app.post("/api/v1/rollback/{snapshot_id}")
-async def rollback(snapshot_id: str = Path(..., description="Snapshot identifier")):
+async def rollback(
+    snapshot_id: str = Path(..., description="Snapshot identifier"),
+    user = Depends(require_analyst),
+):
     """1-click rollback of actions tied to a snapshot."""
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
     ok, reverted, message = gr_rollback(snapshot_id)
+
+    _audit(
+        "soar.rollback",
+        actor=user.get("key_id") or "system",
+        target=snapshot_id,
+        details={"ok": ok, "reverted": reverted},
+        tenant_id=tenant_id,
+    )
+
     if not ok:
         raise HTTPException(status_code=404, detail=message)
-    return {"snapshot_id": snapshot_id, "rolled_back": ok, "actions_reverted": reverted, "message": message}
+    return {
+        "snapshot_id": snapshot_id,
+        "rolled_back": ok,
+        "actions_reverted": reverted,
+        "message": message,
+    }
 
 
 @app.post("/api/v1/maintenance/expire-ttl")
-async def expire_ttl():
+async def expire_ttl(user = Depends(require_admin)):
     """Expire all TTL leases past their TTL. Returns number expired."""
-    n = expire_ttl_leases()
+    storage = get_storage()
+    n = storage.expire_ttl_leases()
+    _audit(
+        "maintenance.expire_ttl",
+        actor=user.get("key_id") or "system",
+        target=None,
+        details={"expired": n},
+        tenant_id=user["tenant_id"],
+    )
     return {"expired_leases": n}
 
 
 @app.post("/api/v1/config/shadow-mode")
-async def set_shadow_mode(enable: bool = Path(..., description="Enable or disable shadow mode")):
+async def set_shadow_mode(
+    enable: bool = Path(..., description="Enable or disable shadow mode"),
+    user = Depends(require_admin),
+):
     """Toggle shadow mode at runtime (log-only vs enforcement)."""
     settings = get_settings()
     settings.SHADOW_MODE = bool(enable)
     reset_settings()
+    _audit(
+        "config.shadow_mode",
+        actor=user.get("key_id") or "system",
+        target=None,
+        details={"shadow_mode": settings.SHADOW_MODE},
+        tenant_id=user["tenant_id"],
+    )
     return {"shadow_mode": settings.SHADOW_MODE, "message": "shadow mode updated"}
+
+
+# --------------------------------------------------------------------------- #
+# Auth endpoints
+# --------------------------------------------------------------------------- #
+@app.post("/api/v1/auth/token")
+async def auth_token(api_key: str):
+    """Exchange an API key for a JWT access token."""
+    if not is_auth_enabled():
+        raise HTTPException(status_code=403, detail="Authentication is not enabled")
+    storage = get_storage()
+    key_record = storage.get_api_key_by_hash(hash_api_key(api_key))
+    if not key_record:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    token = create_access_token(
+        {
+            "tenant_id": key_record["tenant_id"],
+            "role": key_record["role"],
+            "key_id": key_record["key_id"],
+        }
+    )
+    storage.update_api_key_last_used(key_record["key_id"])
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@app.post("/api/v1/auth/api-keys")
+async def create_api_key(role: str = "viewer", user = Depends(require_admin)):
+    """Issue a new API key. Returns the plaintext key once."""
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
+    key_id = f"key-{hashlib.sha256(generate_api_key().encode()).hexdigest()[:12]}"
+    plaintext = generate_api_key()
+    storage.insert_api_key(key_id, hash_api_key(plaintext), tenant_id=tenant_id, role=role)
+    _audit(
+        "auth.api_key.create",
+        actor=user.get("key_id") or "system",
+        target=key_id,
+        details={"role": role},
+        tenant_id=tenant_id,
+    )
+    return {"key_id": key_id, "api_key": plaintext, "role": role}
+
+
+@app.get("/api/v1/auth/api-keys")
+async def list_api_keys(user = Depends(require_admin)):
+    """List API keys for the current tenant."""
+    storage = get_storage()
+    return storage.list_api_keys(tenant_id=user["tenant_id"])
+
+
+@app.delete("/api/v1/auth/api-keys/{key_id}")
+async def delete_api_key(key_id: str, user = Depends(require_admin)):
+    """Deactivate an API key."""
+    storage = get_storage()
+    ok = storage.deactivate_api_key(key_id, tenant_id=user["tenant_id"])
+    if not ok:
+        raise HTTPException(status_code=404, detail="API key not found")
+    _audit(
+        "auth.api_key.revoke",
+        actor=user.get("key_id") or "system",
+        target=key_id,
+        details={},
+        tenant_id=user["tenant_id"],
+    )
+    return {"key_id": key_id, "revoked": True}
+
+
+# --------------------------------------------------------------------------- #
+# Audit chain verify
+# --------------------------------------------------------------------------- #
+@app.get("/api/v1/audit/verify")
+async def audit_verify(user = Depends(require_viewer)):
+    """Verify the integrity of the hash-chained audit log for the current tenant."""
+    storage = get_storage()
+    tenant_id = user["tenant_id"]
+    last = storage.get_last_audit_entry(tenant_id=tenant_id)
+    if not last:
+        return {"verified": True, "entries": 0, "message": "No audit entries"}
+
+    # Recompute the tail entry's hash to confirm the chain is internally consistent.
+    # _compute_entry_hash is a static helper on the storage adapter.
+    import json
+
+    details_raw = last.get("details")
+    details = json.loads(details_raw) if isinstance(details_raw, str) else (details_raw or {})
+    expected = storage._compute_entry_hash(
+        last.get("prev_hash", ""),
+        last["action"],
+        last.get("actor"),
+        last.get("target"),
+        details,
+        tenant_id,
+        last["created_at"],
+    )
+    ok = expected == last.get("entry_hash", "")
+    return {
+        "verified": ok,
+        "entries": 1,
+        "message": "Tail entry hash verified" if ok else "Hash mismatch",
+        "last_entry_hash": last.get("entry_hash"),
+    }

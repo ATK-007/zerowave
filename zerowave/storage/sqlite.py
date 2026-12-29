@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sqlite3
 import threading
@@ -139,6 +140,19 @@ class SQLiteStorage(AbstractStorage):
                     );
                     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
                     CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id);
+
+                    CREATE TABLE IF NOT EXISTS api_keys (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        key_id TEXT NOT NULL UNIQUE,
+                        key_hash TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL DEFAULT 'default',
+                        role TEXT NOT NULL DEFAULT 'viewer',
+                        active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        last_used_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_api_keys_key_id ON api_keys(key_id);
+                    CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
                     """
                 )
                 conn.commit()
@@ -549,8 +563,31 @@ class SQLiteStorage(AbstractStorage):
                 conn.close()
 
     # ------------------------------------------------------------------ #
-    # Audit log
+    # Audit log (hash-chained)
     # ------------------------------------------------------------------ #
+    def _compute_entry_hash(
+        self,
+        prev_hash: str,
+        action: str,
+        actor: Optional[str],
+        target: Optional[str],
+        details: Optional[dict],
+        tenant_id: str,
+        created_at: str,
+    ) -> str:
+        material = "|".join(
+            [
+                prev_hash,
+                action,
+                actor or "",
+                target or "",
+                json.dumps(details or {}, default=str, sort_keys=True),
+                tenant_id,
+                created_at,
+            ]
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
     def insert_audit(
         self,
         action: str,
@@ -559,13 +596,21 @@ class SQLiteStorage(AbstractStorage):
         details: Optional[dict] = None,
         tenant_id: str = "default",
     ) -> None:
+        """Append a hash-chained audit log entry."""
+        created_at = self._now()
+        last = self.get_last_audit_entry(tenant_id=tenant_id)
+        prev_hash = last.get("entry_hash", "") if last else ""
+        entry_hash = self._compute_entry_hash(
+            prev_hash, action, actor, target, details, tenant_id, created_at
+        )
         with _lock:
             conn = _connect()
             try:
                 conn.execute(
                     """
-                    INSERT INTO audit_logs (action, actor, target, details, tenant_id, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO audit_logs
+                    (action, actor, target, details, tenant_id, prev_hash, entry_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         action,
@@ -573,8 +618,111 @@ class SQLiteStorage(AbstractStorage):
                         target,
                         json.dumps(details or {}, default=str),
                         tenant_id,
-                        self._now(),
+                        prev_hash,
+                        entry_hash,
+                        created_at,
                     ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_last_audit_entry(self, tenant_id: str = "default") -> Optional[dict]:
+        with _lock:
+            conn = _connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT * FROM audit_logs
+                    WHERE tenant_id = ?
+                    ORDER BY datetime(created_at) DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (tenant_id,),
+                )
+                row = cur.fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------ #
+    # API keys
+    # ------------------------------------------------------------------ #
+    def insert_api_key(
+        self,
+        key_id: str,
+        key_hash: str,
+        tenant_id: str = "default",
+        role: str = "viewer",
+    ) -> None:
+        with _lock:
+            conn = _connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO api_keys
+                    (key_id, key_hash, tenant_id, role, active, created_at)
+                    VALUES (?, ?, ?, ?, 1, ?)
+                    """,
+                    (key_id, key_hash, tenant_id, role, self._now()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_api_key_by_hash(self, key_hash: str) -> Optional[dict]:
+        with _lock:
+            conn = _connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT * FROM api_keys WHERE key_hash = ? AND active = 1",
+                    (key_hash,),
+                )
+                row = cur.fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def list_api_keys(self, tenant_id: str = "default") -> List[dict]:
+        with _lock:
+            conn = _connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT key_id, tenant_id, role, active, created_at, last_used_at
+                    FROM api_keys WHERE tenant_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (tenant_id,),
+                )
+                return [dict(r) for r in cur.fetchall()]
+            finally:
+                conn.close()
+
+    def deactivate_api_key(self, key_id: str, tenant_id: str = "default") -> bool:
+        with _lock:
+            conn = _connect()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE api_keys SET active = 0 WHERE key_id = ? AND tenant_id = ?",
+                    (key_id, tenant_id),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def update_api_key_last_used(self, key_id: str) -> None:
+        with _lock:
+            conn = _connect()
+            try:
+                conn.execute(
+                    "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
+                    (self._now(), key_id),
                 )
                 conn.commit()
             finally:

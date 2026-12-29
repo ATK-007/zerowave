@@ -57,6 +57,14 @@ class Settings:
     SHADOW_MODE: bool = _env_bool("SHADOW_MODE", False)
 
     # ------------------------------------------------------------------ #
+    # Authentication
+    # ------------------------------------------------------------------ #
+    # When true, API Key + JWT Bearer auth is required on mutating endpoints.
+    AUTH_ENABLED: bool = _env_bool("AUTH_ENABLED", False)
+    # Secret used to sign JWT access tokens.
+    JWT_SECRET_KEY: str | None = os.environ.get("JWT_SECRET_KEY") or None
+
+    # ------------------------------------------------------------------ #
     # Database / cache backends
     # ------------------------------------------------------------------ #
     # When set, ZeroWave uses PostgreSQL instead of SQLite.

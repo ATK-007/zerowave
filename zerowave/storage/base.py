@@ -135,7 +135,40 @@ class AbstractStorage(ABC):
         details: Optional[dict] = None,
         tenant_id: str = "default",
     ) -> None:
-        """Append an audit log entry."""
+        """Append an audit log entry (hash-chained)."""
+
+    @abstractmethod
+    def get_last_audit_entry(self, tenant_id: str = "default") -> Optional[dict]:
+        """Return the most recent audit entry for hash-chaining."""
+
+    # ------------------------------------------------------------------ #
+    # API keys
+    # ------------------------------------------------------------------ #
+    @abstractmethod
+    def insert_api_key(
+        self,
+        key_id: str,
+        key_hash: str,
+        tenant_id: str = "default",
+        role: str = "viewer",
+    ) -> None:
+        """Insert a new API key record."""
+
+    @abstractmethod
+    def get_api_key_by_hash(self, key_hash: str) -> Optional[dict]:
+        """Return an API key record by its hash, or None."""
+
+    @abstractmethod
+    def list_api_keys(self, tenant_id: str = "default") -> List[dict]:
+        """List all API keys for a tenant."""
+
+    @abstractmethod
+    def deactivate_api_key(self, key_id: str, tenant_id: str = "default") -> bool:
+        """Deactivate an API key. Returns True if a row was updated."""
+
+    @abstractmethod
+    def update_api_key_last_used(self, key_id: str) -> None:
+        """Update the last_used_at timestamp for an API key."""
 
     # ------------------------------------------------------------------ #
     # Stats (for /status)
