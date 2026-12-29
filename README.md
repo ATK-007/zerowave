@@ -50,21 +50,21 @@ flowchart TD
     subgraph Scoring["Multi-Signal Scoring Engine"]
         B --> C["Signal 1: Edge/API Probing"]
         B --> D["Signal 2: Approval/Recon Bypass"]
-        B --> E[Signal 3: ₹1 Mule Bursts]
+        B --> E["Signal 3: ₹1 Mule Bursts"]
         B --> F["Signal 4: Vendor/ASN/Bot Cluster"]
-        B --> G[Signal 5: Off-Hours Privilege Drift]
-        C & D & E & F & G --> H[confidence_score 0.0-1.0]
+        B --> G["Signal 5: Off-Hours Privilege Drift"]
+        C & D & E & F & G --> H["confidence_score 0.0-1.0"]
         H --> I["Tier: GREEN/YELLOW/ORANGE/RED"]
     end
 
     subgraph Guardrails["Safety Guardrails"]
-        I --> J[Shadow Mode?]
-        J -->|Yes| K[Log-only, no enforcement]
-        J -->|No| L[Allowlist check]
-        L -->|Allowlisted| M[Protected - skip]
+        I --> J["Shadow Mode?"]
+        J -->|Yes| K["Log-only, no enforcement"]
+        J -->|No| L["Allowlist check"]
+        L -->|Allowlisted| M["Protected - skip"]
         L -->|Not allowlisted| N["Circuit breaker: MAX_BLOCK_PCT / MAX_FREEZE_ACCOUNTS"]
-        N -->|Trip| O[Halt automation]
-        N -->|OK| P[Snapshot pre-state + TTL lease]
+        N -->|Trip| O["Halt automation"]
+        N -->|OK| P["Snapshot pre-state + TTL lease"]
     end
 
     subgraph SOAR["SOAR Containment Playbooks"]
@@ -73,14 +73,14 @@ flowchart TD
         Q --> Q1["rate_limit_ip / increase_logging - auto-execute"]
         R --> R1["freeze_account / revoke_admin_role - PENDING_APPROVAL"]
         R1 --> S["POST /api/v1/approvals/{id}/decision"]
-        S -->|approve| T[Execute + lease]
-        S -->|reject| U[Discard]
+        S -->|approve| T["Execute + lease"]
+        S -->|reject| U["Discard"]
     end
 
     subgraph Recovery["Recovery & Observability"]
         T --> V["POST /api/v1/rollback/{snapshot_id}"]
-        W["POST /api/v1/maintenance/expire-ttl"] --> X[Expire leases past TTL]
-        Y["GET /api/v1/status"] --> Z[Circuit-breaker state]
+        W["POST /api/v1/maintenance/expire-ttl"] --> X["Expire leases past TTL"]
+        Y["GET /api/v1/status"] --> Z["Circuit-breaker state"]
     end
 
     style Ingestion fill:#e1f5fe,stroke:#01579b
