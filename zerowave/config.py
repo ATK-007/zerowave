@@ -57,6 +57,15 @@ class Settings:
     SHADOW_MODE: bool = _env_bool("SHADOW_MODE", False)
 
     # ------------------------------------------------------------------ #
+    # Database / cache backends
+    # ------------------------------------------------------------------ #
+    # When set, ZeroWave uses PostgreSQL instead of SQLite.
+    DATABASE_URL: str | None = os.environ.get("DATABASE_URL") or None
+    # When set, ZeroWave uses Redis for velocity counters and pub/sub.
+    # Falls back to in-memory counters when unset.
+    REDIS_URL: str | None = os.environ.get("REDIS_URL") or None
+
+    # ------------------------------------------------------------------ #
     # Blast-radius circuit breakers
     # ------------------------------------------------------------------ #
     # Maximum percentage of active sessions/accounts that may be auto-blocked.

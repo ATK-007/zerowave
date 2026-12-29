@@ -1,533 +1,76 @@
-"""SQLite storage for telemetry, TTL leases, SOAR approvals, snapshots and audits."""
+"""Backward-compatible facade over the storage adapter.
+
+Existing code imports from ``zerowave.db`` directly; this module re-exports
+everything from the active storage adapter (SQLite by default, PostgreSQL
+when ``DATABASE_URL`` is set) so those imports keep working unchanged.
+"""
 
 from __future__ import annotations
 
-import json
-import os
-import sqlite3
-import threading
-from datetime import datetime, timezone
 from typing import List, Optional
 
-from zerowave.config import get_settings
-from zerowave.models import AlarmTier, Decision, SOARAction, SOARStatus, TelemetryEvent
+from zerowave.models import (
+    AlarmTier,
+    Decision,
+    SOARAction,
+    SOARStatus,
+    TelemetryEvent,
+)
+from zerowave.storage import get_storage, reset_storage
 
-DB_PATH: str = os.environ.get("ZERO_DB_PATH", "zerowave.db")
-
-# SQLite allows only one writer at a time per connection; use a lock plus
-# per-operation connections so FastAPI's concurrent request threads stay safe.
-_lock = threading.RLock()
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    return conn
+_storage = get_storage()
 
 
-def init_schema() -> None:
-    """Create all tables if they do not yet exist."""
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS telemetry_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_id TEXT NOT NULL,
-                    timestamp TEXT NOT NULL,
-                    source_ip TEXT NOT NULL,
-                    user_id TEXT,
-                    account_id TEXT,
-                    endpoint TEXT NOT NULL,
-                    status_code INTEGER NOT NULL,
-                    amount REAL,
-                    currency TEXT DEFAULT 'INR',
-                    is_off_hours INTEGER NOT NULL DEFAULT 0,
-                    is_admin_action INTEGER NOT NULL DEFAULT 0,
-                    role_changed INTEGER NOT NULL DEFAULT 0,
-                    asn TEXT,
-                    vendor_id TEXT,
-                    bot_signature TEXT,
-                    failed_auth_count INTEGER NOT NULL DEFAULT 0,
-                    approval_trail_present INTEGER NOT NULL DEFAULT 1,
-                    reconciliation_match INTEGER NOT NULL DEFAULT 1,
-                    session_id TEXT,
-                    tier TEXT NOT NULL DEFAULT 'GREEN',
-                    confidence_score REAL NOT NULL DEFAULT 0.0,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_telemetry_source_ip
-                    ON telemetry_events(source_ip);
-                CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp
-                    ON telemetry_events(timestamp);
-                CREATE INDEX IF NOT EXISTS idx_telemetry_event_id
-                    ON telemetry_events(event_id);
-
-                CREATE TABLE IF NOT EXISTS active_leases (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    lease_id TEXT NOT NULL UNIQUE,
-                    action_type TEXT NOT NULL,
-                    target TEXT NOT NULL,
-                    tier TEXT NOT NULL,
-                    ttl_seconds INTEGER NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    expired INTEGER NOT NULL DEFAULT 0,
-                    snapshot_id TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_leases_target ON active_leases(target);
-                CREATE INDEX IF NOT EXISTS idx_leases_expires
-                    ON active_leases(expires_at);
-
-                CREATE TABLE IF NOT EXISTS soar_approvals (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    approval_id TEXT NOT NULL UNIQUE,
-                    action_id TEXT NOT NULL,
-                    action_type TEXT NOT NULL,
-                    target TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
-                    decision TEXT,
-                    decided_by TEXT,
-                    decided_at TEXT,
-                    snapshot_id TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_approvals_action
-                    ON soar_approvals(action_id);
-                CREATE INDEX IF NOT EXISTS idx_approvals_status
-                    ON soar_approvals(status);
-
-                CREATE TABLE IF NOT EXISTS snapshots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    snapshot_id TEXT NOT NULL UNIQUE,
-                    action_type TEXT NOT NULL,
-                    target TEXT NOT NULL,
-                    pre_state TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    rolled_back INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS idx_snapshots_id ON snapshots(snapshot_id);
-
-                CREATE TABLE IF NOT EXISTS audit_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    action TEXT NOT NULL,
-                    actor TEXT,
-                    target TEXT,
-                    details TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
-                """
-            )
-            conn.commit()
-        finally:
-            conn.close()
+def reset_storage_cache() -> None:
+    """Clear the cached storage adapter and rebind module-level aliases."""
+    global _storage
+    reset_storage()
+    _storage = get_storage()
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+# Re-export for backward compatibility
+init_schema = _storage.init_schema
+insert_telemetry = _storage.insert_telemetry
+get_recent_telemetry = _storage.get_recent_telemetry
+count_events_last_window = _storage.count_events_last_window
+insert_lease = _storage.insert_lease
+get_active_leases = _storage.get_active_leases
+count_active_freezes = _storage.count_active_freezes
+count_active_blocks = _storage.count_active_blocks
+expire_ttl_leases = _storage.expire_ttl_leases
+insert_approval = _storage.insert_approval
+get_approvals = _storage.get_approvals
+decide_approval = _storage.decide_approval
+get_pending_approval_count = _storage.get_pending_approval_count
+insert_snapshot = _storage.insert_snapshot
+get_snapshot = _storage.get_snapshot
+mark_snapshot_rolled_back = _storage.mark_snapshot_rolled_back
+insert_audit = _storage.insert_audit
+get_stats = _storage.get_stats
 
+# DB_PATH is kept for direct import by guardrails.rollback which uses it.
+from zerowave.storage.sqlite import DB_PATH, _connect  # noqa: E402
 
-# --------------------------------------------------------------------------- #
-# Telemetry
-# --------------------------------------------------------------------------- #
-def insert_telemetry(event: TelemetryEvent, tier: str = "GREEN", confidence: float = 0.0) -> int:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO telemetry_events
-                (event_id, timestamp, source_ip, user_id, account_id, endpoint,
-                 status_code, amount, currency, is_off_hours, is_admin_action,
-                 role_changed, asn, vendor_id, bot_signature, failed_auth_count,
-                 approval_trail_present, reconciliation_match, session_id,
-                 tier, confidence_score, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event.event_id,
-                    event.timestamp.isoformat(),
-                    event.source_ip,
-                    event.user_id,
-                    event.account_id,
-                    event.endpoint,
-                    event.status_code,
-                    event.amount,
-                    event.currency,
-                    int(event.is_off_hours),
-                    int(event.is_admin_action),
-                    int(event.role_changed),
-                    event.asn,
-                    event.vendor_id,
-                    event.bot_signature,
-                    event.failed_auth_count,
-                    int(event.approval_trail_present),
-                    int(event.reconciliation_match),
-                    event.session_id,
-                    tier,
-                    confidence,
-                    _now(),
-                ),
-            )
-            conn.commit()
-            return cur.lastrowid
-        finally:
-            conn.close()
-
-
-def get_recent_telemetry(
-    source_ip: Optional[str] = None,
-    account_id: Optional[str] = None,
-    window_seconds: int = 3600,
-    limit: int = 500,
-) -> List[dict]:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            if source_ip is not None:
-                cur.execute(
-                    """
-                    SELECT * FROM telemetry_events
-                    WHERE source_ip = ?
-                      AND datetime(timestamp) >= datetime('now', ? || ' seconds')
-                    ORDER BY datetime(timestamp) DESC
-                    LIMIT ?
-                    """,
-                    (source_ip, f"-{window_seconds}", limit),
-                )
-            elif account_id is not None:
-                cur.execute(
-                    """
-                    SELECT * FROM telemetry_events
-                    WHERE account_id = ?
-                      AND datetime(timestamp) >= datetime('now', ? || ' seconds')
-                    ORDER BY datetime(timestamp) DESC
-                    LIMIT ?
-                    """,
-                    (account_id, f"-{window_seconds}", limit),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT * FROM telemetry_events
-                    WHERE datetime(timestamp) >= datetime('now', ? || ' seconds')
-                    ORDER BY datetime(timestamp) DESC
-                    LIMIT ?
-                    """,
-                    (f"-{window_seconds}", limit),
-                )
-            rows = [dict(r) for r in cur.fetchall()]
-            return rows
-        finally:
-            conn.close()
-
-
-def count_events_last_window(window_seconds: int = 3600) -> int:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT COUNT(*) FROM telemetry_events WHERE datetime(timestamp) >= datetime('now', ? || ' seconds')",
-                (f"-{window_seconds}",),
-            )
-            return cur.fetchone()[0]
-        finally:
-            conn.close()
-
-
-# --------------------------------------------------------------------------- #
-# Active TTL leases (blocks / freezes)
-# --------------------------------------------------------------------------- #
-def insert_lease(
-    lease_id: str,
-    action_type: str,
-    target: str,
-    tier: str,
-    ttl_seconds: int,
-    snapshot_id: Optional[str] = None,
-) -> None:
-    with _lock:
-        conn = _connect()
-        try:
-            from datetime import timedelta
-
-            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)).isoformat()
-            conn.execute(
-                """
-                INSERT INTO active_leases
-                (lease_id, action_type, target, tier, ttl_seconds, expires_at, snapshot_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (lease_id, action_type, target, tier, ttl_seconds, expires_at, snapshot_id, _now()),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_active_leases() -> List[dict]:
-    """Return leases that have not yet expired and are not marked expired."""
-    _expire_leases_internal()
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT * FROM active_leases
-                WHERE expired = 0 AND datetime(expires_at) > datetime('now')
-                ORDER BY datetime(created_at) DESC
-                """
-            )
-            return [dict(r) for r in cur.fetchall()]
-        finally:
-            conn.close()
-
-
-def count_active_freezes() -> int:
-    _expire_leases_internal()
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT COUNT(*) FROM active_leases
-                WHERE action_type = 'freeze_account' AND expired = 0
-                  AND datetime(expires_at) > datetime('now')
-                """
-            )
-            return cur.fetchone()[0]
-        finally:
-            conn.close()
-
-
-def count_active_blocks() -> int:
-    _expire_leases_internal()
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT COUNT(*) FROM active_leases
-                WHERE action_type IN ('rate_limit_ip', 'freeze_account')
-                  AND expired = 0 AND datetime(expires_at) > datetime('now')
-                """
-            )
-            return cur.fetchone()[0]
-        finally:
-            conn.close()
-
-
-def _expire_leases_internal(conn: Optional[sqlite3.Connection] = None) -> int:
-    """Mark leases whose expires_at is in the past as expired. Caller holds lock."""
-    own = False
-    if conn is None:
-        conn = _connect()
-        own = True
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            UPDATE active_leases
-            SET expired = 1
-            WHERE expired = 0 AND datetime(expires_at) <= datetime('now')
-            """
-        )
-        conn.commit()
-        return cur.rowcount
-    finally:
-        if own:
-            conn.close()
-
-
-def expire_ttl_leases() -> int:
-    """Public entry point: expire all leases past their TTL. Returns count expired."""
-    with _lock:
-        conn = _connect()
-        try:
-            return _expire_leases_internal(conn)
-        finally:
-            conn.close()
-
-
-# --------------------------------------------------------------------------- #
-# SOAR approvals (human-in-the-loop staging)
-# --------------------------------------------------------------------------- #
-def insert_approval(approval: dict) -> None:
-    with _lock:
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO soar_approvals
-                (approval_id, action_id, action_type, target, status, decision,
-                 decided_by, decided_at, snapshot_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    approval["approval_id"],
-                    approval["action_id"],
-                    approval["action_type"],
-                    approval["target"],
-                    approval.get("status", SOARStatus.PENDING_APPROVAL.value),
-                    approval.get("decision"),
-                    approval.get("decided_by"),
-                    approval.get("decided_at"),
-                    approval.get("snapshot_id"),
-                    approval["created_at"],
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_approvals() -> List[dict]:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT * FROM soar_approvals
-                ORDER BY datetime(created_at) DESC
-                """
-            )
-            return [dict(r) for r in cur.fetchall()]
-        finally:
-            conn.close()
-
-
-def decide_approval(approval_id: str, decision: Decision, decided_by: str) -> bool:
-    """Approve or reject a pending approval. Returns True if a row was updated."""
-    decided_at = _now()
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                UPDATE soar_approvals
-                SET decision = ?, decided_by = ?, decided_at = ?,
-                    status = CASE WHEN ? = 'approve' THEN 'EXECUTED' ELSE 'REJECTED' END
-                WHERE approval_id = ? AND status = 'PENDING_APPROVAL'
-                """,
-                (decision.value, decided_by, decided_at, decision.value, approval_id),
-            )
-            conn.commit()
-            return cur.rowcount > 0
-        finally:
-            conn.close()
-
-
-def get_pending_approval_count() -> int:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT COUNT(*) FROM soar_approvals WHERE status = 'PENDING_APPROVAL'"
-            )
-            return cur.fetchone()[0]
-        finally:
-            conn.close()
-
-
-# --------------------------------------------------------------------------- #
-# State snapshots (for rollback)
-# --------------------------------------------------------------------------- #
-def insert_snapshot(
-    snapshot_id: str,
-    action_type: str,
-    target: str,
-    pre_state: dict,
-) -> None:
-    with _lock:
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO snapshots
-                (snapshot_id, action_type, target, pre_state, created_at, rolled_back)
-                VALUES (?, ?, ?, ?, ?, 0)
-                """,
-                (snapshot_id, action_type, target, json.dumps(pre_state, default=str), _now()),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_snapshot(snapshot_id: str) -> Optional[dict]:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def mark_snapshot_rolled_back(snapshot_id: str) -> bool:
-    with _lock:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                "UPDATE snapshots SET rolled_back = 1 WHERE snapshot_id = ?",
-                (snapshot_id,),
-            )
-            conn.commit()
-            return cur.rowcount > 0
-        finally:
-            conn.close()
-
-
-# --------------------------------------------------------------------------- #
-# Audit log
-# --------------------------------------------------------------------------- #
-def insert_audit(action: str, actor: Optional[str] = None, target: Optional[str] = None, details: Optional[dict] = None) -> None:
-    with _lock:
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO audit_logs (action, actor, target, details, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (action, actor, target, json.dumps(details or {}, default=str), _now()),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-# --------------------------------------------------------------------------- #
-# Stats (for /status)
-# --------------------------------------------------------------------------- #
-def get_stats() -> dict:
-    _expire_leases_internal_run()
-    active_leases = get_active_leases()
-    active_freezes = count_active_freezes()
-    pending = get_pending_approval_count()
-    return {
-        "active_leases": len(active_leases),
-        "active_freezes": active_freezes,
-        "pending_approvals": pending,
-    }
-
-
-def _expire_leases_internal_run() -> None:
-    expire_ttl_leases()
+__all__ = [
+    "DB_PATH",
+    "_connect",
+    "init_schema",
+    "insert_telemetry",
+    "get_recent_telemetry",
+    "count_events_last_window",
+    "insert_lease",
+    "get_active_leases",
+    "count_active_freezes",
+    "count_active_blocks",
+    "expire_ttl_leases",
+    "insert_approval",
+    "get_approvals",
+    "decide_approval",
+    "get_pending_approval_count",
+    "insert_snapshot",
+    "get_snapshot",
+    "mark_snapshot_rolled_back",
+    "insert_audit",
+    "get_stats",
+    "reset_storage_cache",
+]
