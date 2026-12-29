@@ -9,30 +9,6 @@ on:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: zerowave
-          POSTGRES_PASSWORD: zerowave
-          POSTGRES_DB: zerowave
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-      redis:
-        image: redis:7
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 6379:6379
-
     steps:
       - uses: actions/checkout@v4
 
@@ -52,8 +28,6 @@ jobs:
 
       - name: Run pytest
         env:
-          DATABASE_URL: postgresql+psycopg2://zerowave:zerowave@localhost:5432/zerowave
-          REDIS_URL: redis://localhost:6379/0
           ZERO_DB_PATH: /tmp/zerowave_ci.db
         run: pytest -q
 

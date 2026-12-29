@@ -40,7 +40,10 @@ class PostgreSQLStorage(AbstractStorage):
             ) from exc
 
     def _connect(self):
-        conn = self._psycopg2.connect(self._database_url)
+        # psycopg2 does not understand SQLAlchemy-style driver prefixes
+        # (e.g. postgresql+psycopg2://).  Strip the driver part.
+        dsn = self._database_url.replace("postgresql+psycopg2://", "postgresql://")
+        conn = self._psycopg2.connect(dsn)
         conn.autocommit = False
         return conn
 
@@ -62,7 +65,7 @@ class PostgreSQLStorage(AbstractStorage):
                     CREATE TABLE IF NOT EXISTS telemetry_events (
                         id SERIAL PRIMARY KEY,
                         event_id TEXT NOT NULL,
-                        timestamp TEXT NOT NULL,
+                        timestamp TIMESTAMPTZ NOT NULL,
                         source_ip TEXT NOT NULL,
                         user_id TEXT,
                         account_id TEXT,
@@ -83,7 +86,7 @@ class PostgreSQLStorage(AbstractStorage):
                         tier TEXT NOT NULL DEFAULT 'GREEN',
                         confidence_score REAL NOT NULL DEFAULT 0.0,
                         tenant_id TEXT NOT NULL DEFAULT 'default',
-                        created_at TEXT NOT NULL
+                        created_at TIMESTAMPTZ NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_telemetry_source_ip
                         ON telemetry_events(source_ip);
@@ -101,11 +104,11 @@ class PostgreSQLStorage(AbstractStorage):
                         target TEXT NOT NULL,
                         tier TEXT NOT NULL,
                         ttl_seconds INTEGER NOT NULL,
-                        expires_at TEXT NOT NULL,
+                        expires_at TIMESTAMPTZ NOT NULL,
                         expired INTEGER NOT NULL DEFAULT 0,
                         snapshot_id TEXT,
                         tenant_id TEXT NOT NULL DEFAULT 'default',
-                        created_at TEXT NOT NULL
+                        created_at TIMESTAMPTZ NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_leases_target ON active_leases(target);
                     CREATE INDEX IF NOT EXISTS idx_leases_expires ON active_leases(expires_at);
@@ -120,10 +123,10 @@ class PostgreSQLStorage(AbstractStorage):
                         status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
                         decision TEXT,
                         decided_by TEXT,
-                        decided_at TEXT,
+                        decided_at TIMESTAMPTZ,
                         snapshot_id TEXT,
                         tenant_id TEXT NOT NULL DEFAULT 'default',
-                        created_at TEXT NOT NULL
+                        created_at TIMESTAMPTZ NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_approvals_action ON soar_approvals(action_id);
                     CREATE INDEX IF NOT EXISTS idx_approvals_status ON soar_approvals(status);
@@ -135,7 +138,7 @@ class PostgreSQLStorage(AbstractStorage):
                         action_type TEXT NOT NULL,
                         target TEXT NOT NULL,
                         pre_state TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL,
                         rolled_back INTEGER NOT NULL DEFAULT 0,
                         tenant_id TEXT NOT NULL DEFAULT 'default'
                     );
@@ -150,7 +153,7 @@ class PostgreSQLStorage(AbstractStorage):
                         tenant_id TEXT NOT NULL DEFAULT 'default',
                         prev_hash TEXT NOT NULL DEFAULT '',
                         entry_hash TEXT NOT NULL DEFAULT '',
-                        created_at TEXT NOT NULL
+                        created_at TIMESTAMPTZ NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
                     CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id);
@@ -162,8 +165,8 @@ class PostgreSQLStorage(AbstractStorage):
                         tenant_id TEXT NOT NULL DEFAULT 'default',
                         role TEXT NOT NULL DEFAULT 'viewer',
                         active INTEGER NOT NULL DEFAULT 1,
-                        created_at TEXT NOT NULL,
-                        last_used_at TEXT
+                        created_at TIMESTAMPTZ NOT NULL,
+                        last_used_at TIMESTAMPTZ
                     );
                     CREATE INDEX IF NOT EXISTS idx_api_keys_key_id ON api_keys(key_id);
                     CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
