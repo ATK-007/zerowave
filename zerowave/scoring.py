@@ -16,7 +16,7 @@ anomalies — so a single noisy signal can never trigger a high tier by itself.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
 from zerowave.db import count_events_last_window, get_recent_telemetry
 from zerowave.models import (
@@ -25,6 +25,7 @@ from zerowave.models import (
     SignalDetail,
     TelemetryEvent,
 )
+from zerowave.velocity import get_velocity
 
 # A signal is "active" (counts toward correlation) when its strength meets this.
 _ACTIVE_THRESHOLD = 0.40
@@ -67,14 +68,31 @@ def _is_small_test_amount(amount) -> bool:
         return False
 
 
-def compute_risk(event: TelemetryEvent, recent: List[dict] | None = None) -> RiskScore:
+def compute_risk(
+    event: TelemetryEvent,
+    recent: List[dict] | None = None,
+    velocity=None,
+    tenant_id: str = "default",
+) -> RiskScore:
     """Compute the multi-signal risk score for a single telemetry event.
 
     ``recent`` is a list of previously-stored telemetry dicts for the same
     source_ip (or account) used to derive velocity / clustering context.
+    ``velocity`` is an optional VelocityTracker for real-time counters.
     """
     if recent is None:
         recent = []
+
+    vel = velocity or get_velocity(tenant_id)
+
+    # Record this event for future velocity lookups.
+    vel.record("source_ip", event.source_ip)
+    if event.asn:
+        vel.record("asn", event.asn)
+    if event.vendor_id:
+        vel.record("vendor_id", event.vendor_id)
+    if event.session_id:
+        vel.record("session_id", event.session_id)
 
     # ---------- Signal 1: Edge / API probing & 401-403 spikes ------------- #
     failed_auth = event.failed_auth_count or 0
@@ -82,10 +100,12 @@ def compute_risk(event: TelemetryEvent, recent: List[dict] | None = None) -> Ris
     probe_count = sum(
         1 for r in recent if r.get("status_code") in (401, 403)
     )
+    # Augment with real-time velocity of all events from this source IP.
+    ip_velocity = vel.count("source_ip", event.source_ip, 3600)
     probe_strength = _clamp(
         0.5 * _sigmoid_rate(failed_auth, 3)
         + 0.3 * (1.0 if is_auth_failure else 0.0)
-        + 0.2 * _sigmoid_rate(probe_count, 5)
+        + 0.2 * _sigmoid_rate(max(probe_count, ip_velocity // 10), 5)
     )
     probe_active = probe_strength >= _ACTIVE_THRESHOLD
 
@@ -103,9 +123,13 @@ def compute_risk(event: TelemetryEvent, recent: List[dict] | None = None) -> Ris
     small_tx_recent = sum(
         1 for r in recent if _is_small_test_amount(r.get("amount"))
     )
+    # Augment with real-time velocity of ₹1 events from this source IP.
+    if small_test:
+        vel.record("source_ip:amount:1", event.source_ip)
+    mule_velocity = vel.count("source_ip:amount:1", event.source_ip, 3600)
     mule_strength = _clamp(
         0.5 * (1.0 if small_test else 0.0)
-        + 0.5 * _sigmoid_rate(small_tx_recent, 4)
+        + 0.5 * _sigmoid_rate(max(small_tx_recent, mule_velocity), 4)
     )
     mule_active = mule_strength >= _ACTIVE_THRESHOLD
 
@@ -118,10 +142,12 @@ def compute_risk(event: TelemetryEvent, recent: List[dict] | None = None) -> Ris
     }
     bot_present = bool(event.bot_signature)
     vendor_recent = sum(1 for r in recent if r.get("vendor_id") == event.vendor_id)
+    # Augment with real-time velocity from this vendor_id.
+    vendor_velocity = vel.count("vendor_id", event.vendor_id, 3600) if event.vendor_id else 0
     cluster_strength = _clamp(
         0.4 * (1.0 if unknown_asn else 0.0)
         + 0.4 * (1.0 if bot_present else 0.0)
-        + 0.2 * _sigmoid_rate(vendor_recent, 3)
+        + 0.2 * _sigmoid_rate(max(vendor_recent, vendor_velocity // 10), 3)
     )
     cluster_active = cluster_strength >= _ACTIVE_THRESHOLD
 
